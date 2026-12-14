@@ -1,0 +1,212 @@
+﻿name: Release Lupass CLI
+
+on:
+  push:
+    tags:
+      - 'cli-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Dry-run semver (e.g. 0.1.0-rc.1) — builds and verifies reproducibility without attesting or publishing a Release'
+        type: string
+        required: true
+        default: '0.1.0-dryrun'
+
+permissions:
+  contents: read
+
+env:
+  PINNED_TEMURIN_JDK: '17.0.14+7'
+
+jobs:
+  build:
+    name: Build jlink CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-latest
+            ext: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            ext: tar.gz
+          - target: macos-arm64
+            os: macos-15
+            ext: tar.gz
+          - target: windows-x64
+            os: windows-latest
+            ext: zip
+
+    steps:
+      - name: Checkout lupass-cli release metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve release version and pinned source commit
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW_VER="$REF_NAME"
+          else
+            RAW_VER="$INPUT_VERSION"
+          fi
+          CLEAN_VER="${RAW_VER#cli-v}"
+          CLEAN_VER="${CLEAN_VER#v}"
+          if ! [[ "$CLEAN_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release version: $CLEAN_VER" >&2
+            exit 1
+          fi
+          SRC_COMMIT="$(tr -d '[:space:]' < SOURCE_COMMIT)"
+          if ! [[ "$SRC_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid SOURCE_COMMIT: $SRC_COMMIT" >&2
+            exit 1
+          fi
+          echo "version=$CLEAN_VER" >> "$GITHUB_OUTPUT"
+          echo "source_commit=$SRC_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Lupass CLI sources at pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kukuh/lupass-dev
+          ref: ${{ steps.meta.outputs.source_commit }}
+          ssh-key: ${{ secrets.LUPASS_DEV_DEPLOY_KEY }}
+          path: src
+          persist-credentials: false
+
+      - name: Resolve reproducible timestamp
+        id: ts
+        shell: bash
+        working-directory: src
+        run: |
+          echo "source_date_epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pinned JDK 17 (Temurin)
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.PINNED_TEMURIN_JDK }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build CLI distribution
+        working-directory: src
+        run: ./gradlew :lupass-cli:installDist --no-daemon
+
+      - name: Package self-contained jlink archive (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: src
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.ts.outputs.source_date_epoch }}
+        run: |
+          bash scripts/ci/package-cli-jlink.sh \
+            "${{ steps.meta.outputs.version }}" \
+            "${{ matrix.target }}" \
+            lupass-cli/build/install/lupass \
+            lupass-cli/build/releases
+
+      - name: Verify bit-for-bit jlink archive reproducibility (linux-x64)
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        working-directory: src
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.ts.outputs.source_date_epoch }}
+        run: |
+          ARCHIVE="lupass-cli-${{ steps.meta.outputs.version }}-linux-x64.tar.gz"
+          bash scripts/ci/package-cli-jlink.sh \
+            "${{ steps.meta.outputs.version }}" \
+            "linux-x64" \
+            lupass-cli/build/install/lupass \
+            lupass-cli/build/releases-repro
+          HASH1="$(sha256sum "lupass-cli/build/releases/$ARCHIVE" | awk '{print $1}')"
+          HASH2="$(sha256sum "lupass-cli/build/releases-repro/$ARCHIVE" | awk '{print $1}')"
+          echo "Build 1 SHA-256: $HASH1"
+          echo "Build 2 SHA-256: $HASH2"
+          if [ "$HASH1" != "$HASH2" ]; then
+            echo "ERROR: Non-reproducible jlink archive output detected!" >&2
+            exit 1
+          fi
+
+      - name: Package self-contained jlink archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: src
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.ts.outputs.source_date_epoch }}
+        run: |
+          .\scripts\ci\package-cli-jlink.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -Target "${{ matrix.target }}" `
+            -DistDir "lupass-cli/build/install/lupass" `
+            -OutDir "lupass-cli/build/releases"
+
+      - name: Upload platform archive artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lupass-cli-${{ matrix.target }}
+          path: src/lupass-cli/build/releases/lupass-cli-${{ steps.meta.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Generate SHA256SUMS, Attest Provenance & Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    environment: cli-release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: lupass-cli-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate sorted SHA256SUMS
+        shell: bash
+        run: |
+          cd dist
+          LC_ALL=C sha256sum lupass-cli-* | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest SLSA build provenance for release archives and SHA256SUMS (tagged builds only)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli-v')
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/lupass-cli-*
+            dist/SHA256SUMS
+
+      - name: Publish immutable GitHub Release (tagged builds only)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "ERROR: Release $TAG_NAME already exists. Refusing to overwrite published release assets (releases are immutable)." >&2
+            exit 1
+          fi
+          gh release create "$TAG_NAME" \
+            dist/lupass-cli-* \
+            dist/SHA256SUMS \
+            --title "Lupass CLI $TAG_NAME" \
+            --notes "Self-contained jlink CLI release built with Temurin JDK ${PINNED_TEMURIN_JDK} and SLSA build provenance attestations."

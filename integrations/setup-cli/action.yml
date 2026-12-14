@@ -1,0 +1,48 @@
+name: 'Setup Lupass CLI'
+description: 'Downloads, cryptographically verifies (SHA-256 + pinned GitHub SLSA build provenance attestation), caches the archive, and extracts a self-contained Lupass CLI into a fresh per-job directory on PATH.'
+branding:
+  icon: 'download'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'Exact Lupass CLI version to install (e.g. 0.1.0 or cli-v0.1.0). "latest" is intentionally rejected.'
+    required: true
+  repository:
+    description: 'GitHub repository hosting the Lupass CLI releases and attestations (owner/repo).'
+    required: false
+    default: 'kukuh/lupass-cli'
+  signer-repo:
+    description: 'Optional GitHub repository that signed the build provenance attestation if different from `repository` (owner/repo).'
+    required: false
+    default: ''
+  signer-workflow:
+    description: 'Exact workflow path required by `gh attestation verify --signer-workflow` (defaults to `<signer-repo-or-repository>/.github/workflows/cli-release.yml`).'
+    required: false
+    default: ''
+  sha256:
+    description: 'Optional pinned SHA-256 hex digest of the platform archive, verified in addition to SHA256SUMS.'
+    required: false
+    default: ''
+  verify-attestation:
+    description: 'Verify pinned GitHub SLSA build provenance attestation via `gh attestation verify` before extracting or running the binary (fail-closed).'
+    required: false
+    default: 'true'
+  token:
+    description: 'GitHub token for downloading releases from github.com and verifying attestations (never sent to custom release-base-url hosts).'
+    required: false
+    default: ${{ github.token }}
+  release-base-url:
+    description: 'Optional base URL override for release downloads (for air-gapped mirrors or local tests; defaults to GitHub Releases).'
+    required: false
+    default: ''
+
+outputs:
+  lupass-bin:
+    description: 'Absolute path to the verified lupass CLI executable in a fresh per-job directory.'
+  cache-hit:
+    description: 'Whether the verified archive was reused from the runner tool cache (true or false; checksum and attestation are always re-verified on every run).'
+
+runs:
+  using: 'node24'
+  main: 'setup-cli.mjs'

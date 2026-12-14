@@ -1,0 +1,31 @@
+name: 'Lupass Load Secrets'
+description: 'Zero-knowledge secret loading from a Lupass server (self-hosted or cloud) using a collection-scoped LUPASS_TOKEN deploy key.'
+branding:
+  icon: 'lock'
+  color: 'blue'
+
+inputs:
+  references:
+    description: 'Multiline KEY=lupass://<vault>/<item>/<field> mappings to resolve.'
+    required: false
+    default: ''
+  env-file:
+    description: 'Path to a .env.tpl template file containing lupass:// references.'
+    required: false
+    default: ''
+  command:
+    description: 'Optional command to execute via `lupass run` so secrets stay in the child process environment instead of GITHUB_ENV (recommended).'
+    required: false
+    default: ''
+  export-env:
+    description: 'Export resolved secrets to GITHUB_ENV (masked with ::add-mask:: beforehand). Ignored when `command` is set.'
+    required: false
+    default: 'true'
+  lupass-bin:
+    description: 'Path to the lupass CLI binary (defaults to `lupass` on PATH).'
+    required: false
+    default: 'lupass'
+
+runs:
+  using: 'node24'
+  main: 'load-secrets.mjs'
