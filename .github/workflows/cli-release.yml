@@ -1,4 +1,4 @@
-﻿name: Release Lupass CLI
+name: Release Lupass CLI
 
 on:
   push:
@@ -22,6 +22,7 @@ jobs:
   build:
     name: Build jlink CLI (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    environment: cli-build
     timeout-minutes: 30
     permissions:
       contents: read
@@ -77,17 +78,35 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kukuh/lupass-dev
-          ref: ${{ steps.meta.outputs.source_commit }}
+          ref: main
+          fetch-depth: 0
           ssh-key: ${{ secrets.LUPASS_DEV_DEPLOY_KEY }}
           path: src
           persist-credentials: false
 
-      - name: Resolve reproducible timestamp
+      - name: Verify SOURCE_COMMIT is an ancestor of origin/main and checkout exact SHA
         id: ts
         shell: bash
         working-directory: src
+        env:
+          SRC_COMMIT: ${{ steps.meta.outputs.source_commit }}
         run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$SRC_COMMIT" origin/main; then
+            echo "ERROR: SOURCE_COMMIT ($SRC_COMMIT) is NOT an ancestor of kukuh/lupass-dev origin/main! Refusing to build unmerged code." >&2
+            exit 1
+          fi
+          git checkout --detach "$SRC_COMMIT"
           echo "source_date_epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify integrations/ matches reviewed source at SOURCE_COMMIT (no drift)
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -ru integrations/setup-cli src/integrations/setup-cli
+          diff -ru integrations/github-action src/integrations/github-action
+          echo "Verified integrations/setup-cli and integrations/github-action match src/ at SOURCE_COMMIT."
 
       - name: Set up pinned JDK 17 (Temurin)
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -172,6 +191,9 @@ jobs:
       attestations: write
 
     steps:
+      - name: Checkout lupass-cli metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download all platform archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -201,6 +223,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
+          SRC_COMMIT="$(tr -d '[:space:]' < SOURCE_COMMIT)"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             echo "ERROR: Release $TAG_NAME already exists. Refusing to overwrite published release assets (releases are immutable)." >&2
             exit 1
@@ -209,4 +232,4 @@ jobs:
             dist/lupass-cli-* \
             dist/SHA256SUMS \
             --title "Lupass CLI $TAG_NAME" \
-            --notes "Self-contained jlink CLI release built with Temurin JDK ${PINNED_TEMURIN_JDK} and SLSA build provenance attestations."
+            --notes "Self-contained jlink CLI release built from \`kukuh/lupass-dev@${SRC_COMMIT}\` with Temurin JDK \`${PINNED_TEMURIN_JDK}\` and SLSA build provenance attestations."

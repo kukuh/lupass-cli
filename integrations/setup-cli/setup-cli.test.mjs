@@ -267,13 +267,16 @@ test('poisoned tool cache binary/marker AND poisoned cached archive are never tr
       assert.notEqual(addedDir, poisonedBinDir, 'pre-seeded poisoned binary in tool cache must never be added to PATH');
       assert.ok(readFileSync(join(addedDir, 'lupass'), 'utf8').includes('LUPASS_CLI_OK'));
 
-      // Attack 2: Tamper with the cached archive in tool cache; next run MUST fail closed on SHA-256 mismatch
+      // Attack 2: Tamper with the cached archive in tool cache; next run MUST detect it, delete
+      // the poisoned cache entry, re-download once, verify, and recover cleanly.
       const cachedArchive = join(cacheDir, archiveName);
       const tampered = Buffer.from(archiveBytes);
       tampered[tampered.length - 1] ^= 0xff;
       writeFileSync(cachedArchive, tampered);
 
       const ghPath2 = join(workDir, 'GITHUB_PATH_2');
+      const ghOut2 = join(workDir, 'GITHUB_OUTPUT_2');
+      let stdout2 = '';
       let stderr2 = '';
       const code2 = await runSetupCli({
         platform: 'linux',
@@ -285,13 +288,21 @@ test('poisoned tool cache binary/marker AND poisoned cached archive are never tr
           RUNNER_TOOL_CACHE: toolCache,
           RUNNER_TEMP: runnerTemp,
           GITHUB_PATH: ghPath2,
+          GITHUB_OUTPUT: ghOut2,
         },
-        writeStdout: () => {},
+        writeStdout: (s) => { stdout2 += s; },
         writeStderr: (s) => { stderr2 += s; },
       });
-      assert.equal(code2, 1);
-      assert.match(stderr2, /SHA-256 mismatch/);
-      assert.equal(existsSync(ghPath2), false, 'poisoned cached archive must never be added to GITHUB_PATH');
+      assert.equal(code2, 0, `expected recovery from poisoned cache, stderr=${stderr2}`);
+      assert.match(stdout2, /::warning::.*poisoned cache entry/);
+      assert.ok(readFileSync(ghOut2, 'utf8').includes('cache-hit=false'));
+      const recoveredDir = readFileSync(ghPath2, 'utf8').trim();
+      assert.ok(readFileSync(join(recoveredDir, 'lupass'), 'utf8').includes('LUPASS_CLI_OK'));
+      assert.equal(
+        createHash('sha256').update(readFileSync(cachedArchive)).digest('hex'),
+        sha256,
+        'cached archive must be overwritten with the freshly verified archive after recovery',
+      );
     });
   } finally {
     rmSync(workDir, { recursive: true, force: true });

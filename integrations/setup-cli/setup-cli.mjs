@@ -350,7 +350,18 @@ export async function runSetupCli({
       let cacheHit = false;
       if (existsSync(cachedArchivePath)) {
         copyFileSync(cachedArchivePath, stagedArchivePath);
-        cacheHit = true;
+        const cachedSha = computeFileSha256(stagedArchivePath);
+        try {
+          assertSha256Matches(cachedSha, expectedFromSums, `cached ${archiveName}`);
+          cacheHit = true;
+        } catch {
+          writeStdout(
+            `::warning::lupass/setup-cli: cached archive ${archiveName} failed SHA-256 verification; deleting poisoned cache entry and re-downloading once.\n`,
+          );
+          rmSync(cachedArchivePath, { force: true });
+          rmSync(stagedArchivePath, { force: true });
+          await download(`${releaseBaseUrl}/${archiveName}`, stagedArchivePath, token);
+        }
       } else {
         await download(`${releaseBaseUrl}/${archiveName}`, stagedArchivePath, token);
       }
