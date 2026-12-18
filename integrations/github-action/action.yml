@@ -1,5 +1,5 @@
 name: 'Lupass Load Secrets'
-description: 'Zero-knowledge secret loading from a Lupass server (self-hosted or cloud) using a collection-scoped LUPASS_TOKEN deploy key.'
+description: 'Zero-knowledge secret loading from a Lupass server (self-hosted or cloud) using a collection-scoped LUPASS_TOKEN deploy key. For OIDC-bound deploy keys, grant `permissions: id-token: write` on the calling job.'
 branding:
   icon: 'lock'
   color: 'blue'
