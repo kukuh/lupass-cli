@@ -121,7 +121,7 @@ jobs:
 
       - name: Build CLI distribution
         working-directory: src
-        run: ./gradlew :lupass-cli:installDist --no-daemon
+        run: ./gradlew :lupass-cli:installDist "-PlupassCliVersion=${{ steps.meta.outputs.version }}" --no-daemon
 
       - name: Package self-contained jlink archive (POSIX)
         if: runner.os != 'Windows'
